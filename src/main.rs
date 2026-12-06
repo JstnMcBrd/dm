@@ -3,11 +3,14 @@ use chacha20poly1305::{
     aead::{Aead, Generate, KeyInit},
 };
 use hkdf::Hkdf;
+use ml_kem::{
+    Ciphertext, EncapsulationKey, MlKem768, SharedKey,
+    kem::{Decapsulate, Encapsulate, Kem, KeyExport, TryKeyInit},
+};
 use sha2::Sha256;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddrV6, TcpListener, TcpStream};
 use std::thread;
-use x25519_dalek::{EphemeralSecret, PublicKey};
 
 fn main() {
     let name = get_input("Name").expect("Could not get input");
@@ -27,29 +30,17 @@ fn main() {
         stream.peer_addr().expect("Failed to get peer address")
     );
 
-    // Diffie-Hellman key exchange
-    let self_sk = EphemeralSecret::random();
-    let self_pk = PublicKey::from(&self_sk);
+    // ML-KEM key exchange
+    let (send_key, receive_key) = exchange_keys(&stream);
 
-    send_tcp(&stream, self_pk.as_ref()).expect("Failed to send public key");
-    let peer_pk_bytes = receive_tcp(&stream).expect("Failed to receive public key");
-    let peer_pk =
-        PublicKey::from(<[u8; 32]>::try_from(peer_pk_bytes).expect("Failed to parse public key"));
-
-    let shared_secret = self_sk.diffie_hellman(&peer_pk);
-
-    // Derive symmetric key
-    let hkdf = Hkdf::<Sha256>::new(None, shared_secret.as_bytes());
-    let mut symmetric_key = Key::default();
-    hkdf.expand(b"dm/session-key", &mut symmetric_key)
-        .expect("Failed to derive symmetric key");
-
-    // Initialize encryption algorithm
-    let cipher = ChaCha20Poly1305::new(&symmetric_key);
+    // Initialize encryption algorithms
+    let send_cipher = derive_cipher(&send_key);
+    let receive_cipher = derive_cipher(&receive_key);
 
     // Exchange names
-    send_encrypted(&stream, &cipher, name.as_bytes()).expect("Failed to send name");
-    let peer_name_bytes = receive_encrypted(&stream, &cipher).expect("Failed to receive peer name");
+    send_encrypted(&stream, &send_cipher, name.as_bytes()).expect("Failed to send name");
+    let peer_name_bytes =
+        receive_encrypted(&stream, &receive_cipher).expect("Failed to receive peer name");
     let peer_name = String::from_utf8(peer_name_bytes).expect("Failed to parse peer name");
     let peer_name = sanitize(&peer_name);
 
@@ -58,18 +49,19 @@ fn main() {
     // Send messages
     thread::spawn({
         let stream = stream.try_clone().expect("Failed to clone stream");
-        let cipher = cipher.clone();
         move || loop {
             let message = prompt_message().expect("Could not prompt message");
             let message = sanitize(&message);
-            send_encrypted(&stream, &cipher, message.as_bytes()).expect("Failed to send message");
+            send_encrypted(&stream, &send_cipher, message.as_bytes())
+                .expect("Failed to send message");
             println!("{name}: {message}");
         }
     });
 
     // Receive messages
     loop {
-        let message_bytes = receive_encrypted(&stream, &cipher).expect("Failed to receive message");
+        let message_bytes =
+            receive_encrypted(&stream, &receive_cipher).expect("Failed to receive message");
         let message = String::from_utf8(message_bytes).expect("Failed to parse message");
         let message = sanitize(&message);
         println!("{peer_name}: {message}");
@@ -116,6 +108,35 @@ fn listen() -> TcpStream {
             Err(e) => println!("Failed to receive connection: {e}"),
         };
     }
+}
+
+/// Establishes one ML-KEM-768 shared key for each direction.
+fn exchange_keys(stream: &TcpStream) -> (SharedKey, SharedKey) {
+    let (dk, ek) = MlKem768::generate_keypair();
+
+    send_tcp(stream, &ek.to_bytes()).expect("Failed to send encapsulation key");
+    let peer_ek_bytes = receive_tcp(stream).expect("Failed to receive encapsulation key");
+    let peer_ek = EncapsulationKey::<MlKem768>::new_from_slice(&peer_ek_bytes)
+        .expect("Failed to parse encapsulation key");
+
+    let (ct, send_key) = peer_ek.encapsulate();
+
+    send_tcp(stream, &ct).expect("Failed to send ciphertext");
+    let peer_ct_bytes = receive_tcp(stream).expect("Failed to receive ciphertext");
+    let peer_ct = Ciphertext::<MlKem768>::try_from(peer_ct_bytes.as_slice())
+        .expect("Failed to parse ciphertext");
+
+    let receive_key = dk.decapsulate(&peer_ct);
+
+    (send_key, receive_key)
+}
+
+fn derive_cipher(shared_key: &SharedKey) -> ChaCha20Poly1305 {
+    let hkdf = Hkdf::<Sha256>::new(None, shared_key);
+    let mut symmetric_key = Key::default();
+    hkdf.expand(b"dm/session-key", &mut symmetric_key)
+        .expect("Failed to derive symmetric key");
+    ChaCha20Poly1305::new(&symmetric_key)
 }
 
 fn get_input(prompt: &str) -> Result<String, io::Error> {
