@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** replace X25519 Diffie-Hellman with ML-KEM-768 key encapsulation ([#51](https://github.com/JstnMcBrd/dm/pull/51))
+- **Breaking:** use separate keys to send and receive ([#51](https://github.com/JstnMcBrd/dm/pull/51))
+
 ## [0.4.0] - 2026-10-14
 
 ### Changed
