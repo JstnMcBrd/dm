@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** replace X25519 Diffie-Hellman with ML-KEM-768 key encapsulation ([#51](https://github.com/JstnMcBrd/dm/pull/51))
 - **Breaking:** use separate keys to send and receive ([#51](https://github.com/JstnMcBrd/dm/pull/51))
+- **Breaking:** replace random nonces with message counters ([#52](https://github.com/JstnMcBrd/dm/pull/52))
+
+## Removed
+
+- **Breaking:** no longer send nonces before messages ([#52](https://github.com/JstnMcBrd/dm/pull/52))
 
 ## [0.4.0] - 2026-10-14
 

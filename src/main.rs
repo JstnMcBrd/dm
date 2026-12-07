@@ -1,6 +1,6 @@
 use chacha20poly1305::{
     ChaCha20Poly1305, Key, Nonce,
-    aead::{Aead, Generate, KeyInit},
+    aead::{Aead, KeyInit},
 };
 use hkdf::Hkdf;
 use ml_kem::{
@@ -36,11 +36,14 @@ fn main() {
     // Initialize encryption algorithms
     let send_cipher = derive_cipher(&send_key);
     let receive_cipher = derive_cipher(&receive_key);
+    let mut send_counter = 0u64;
+    let mut receive_counter = 0u64;
 
     // Exchange names
-    send_encrypted(&stream, &send_cipher, name.as_bytes()).expect("Failed to send name");
-    let peer_name_bytes =
-        receive_encrypted(&stream, &receive_cipher).expect("Failed to receive peer name");
+    send_encrypted(&stream, &send_cipher, &mut send_counter, name.as_bytes())
+        .expect("Failed to send name");
+    let peer_name_bytes = receive_encrypted(&stream, &receive_cipher, &mut receive_counter)
+        .expect("Failed to receive peer name");
     let peer_name = String::from_utf8(peer_name_bytes).expect("Failed to parse peer name");
     let peer_name = sanitize(&peer_name);
 
@@ -52,7 +55,7 @@ fn main() {
         move || loop {
             let message = prompt_message().expect("Could not prompt message");
             let message = sanitize(&message);
-            send_encrypted(&stream, &send_cipher, message.as_bytes())
+            send_encrypted(&stream, &send_cipher, &mut send_counter, message.as_bytes())
                 .expect("Failed to send message");
             println!("{name}: {message}");
         }
@@ -60,8 +63,8 @@ fn main() {
 
     // Receive messages
     loop {
-        let message_bytes =
-            receive_encrypted(&stream, &receive_cipher).expect("Failed to receive message");
+        let message_bytes = receive_encrypted(&stream, &receive_cipher, &mut receive_counter)
+            .expect("Failed to receive message");
         let message = String::from_utf8(message_bytes).expect("Failed to parse message");
         let message = sanitize(&message);
         println!("{peer_name}: {message}");
@@ -159,22 +162,34 @@ fn prompt_message() -> Result<String, io::Error> {
     Ok(input.trim().to_owned())
 }
 
+/// Builds a nonce from a message counter.
+fn counter_nonce(counter: u64) -> Nonce {
+    let mut nonce = Nonce::default();
+    nonce[4..].copy_from_slice(&counter.to_be_bytes());
+    nonce
+}
+
 fn send_encrypted(
     stream: &TcpStream,
     cipher: &ChaCha20Poly1305,
+    counter: &mut u64,
     plaintext: &[u8],
 ) -> Result<(), io::Error> {
-    let nonce = Nonce::generate();
+    *counter += 1;
+    let nonce = counter_nonce(*counter);
     let ciphertext = cipher
         .encrypt(&nonce, plaintext)
         .map_err(io::Error::other)?;
-    send_tcp(stream, nonce.as_ref())?;
     send_tcp(stream, &ciphertext)
 }
 
-fn receive_encrypted(stream: &TcpStream, cipher: &ChaCha20Poly1305) -> Result<Vec<u8>, io::Error> {
-    let nonce_bytes = receive_tcp(stream)?;
-    let nonce = Nonce::try_from(nonce_bytes.as_slice()).map_err(io::Error::other)?;
+fn receive_encrypted(
+    stream: &TcpStream,
+    cipher: &ChaCha20Poly1305,
+    counter: &mut u64,
+) -> Result<Vec<u8>, io::Error> {
+    *counter += 1;
+    let nonce = counter_nonce(*counter);
     let ciphertext = receive_tcp(stream)?;
     cipher
         .decrypt(&nonce, ciphertext.as_slice())
