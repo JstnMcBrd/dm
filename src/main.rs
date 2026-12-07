@@ -23,7 +23,7 @@ fn main() {
             "connect" | "c" => break connect(),
             "listen" | "l" => break listen(),
             _ => println!("Invalid choice"),
-        };
+        }
     };
     println!(
         "Connected to {}",
@@ -84,7 +84,7 @@ fn connect() -> TcpStream {
         match TcpStream::connect(&address) {
             Ok(stream) => break stream,
             Err(e) => println!("Failed to send connection: {e}"),
-        };
+        }
     }
 }
 
@@ -109,7 +109,7 @@ fn listen() -> TcpStream {
         match listener.accept() {
             Ok((stream, _)) => break stream,
             Err(e) => println!("Failed to receive connection: {e}"),
-        };
+        }
     }
 }
 
@@ -207,7 +207,8 @@ fn send_tcp(mut stream: &TcpStream, bytes: &[u8]) -> Result<(), io::Error> {
 fn receive_tcp(mut stream: &TcpStream) -> Result<Vec<u8>, io::Error> {
     let mut len_buf = [0u8; 8];
     stream.read_exact(&mut len_buf)?;
-    let len = u64::from_be_bytes(len_buf) as usize;
+    let len = u64::from_be_bytes(len_buf);
+    let len = usize::try_from(len).map_err(io::Error::other)?;
 
     let mut buf = vec![0u8; len];
     stream.read_exact(&mut buf)?;
