@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Fix possible message length truncation on 32-bit targets ([#54](https://github.com/JstnMcBrd/dm/pull/54))
+- Wipe secrets from memory after use ([#58](https://github.com/JstnMcBrd/dm/pull/58))
 
 ## [0.4.0] - 2026-10-14
 
