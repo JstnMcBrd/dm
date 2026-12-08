@@ -11,6 +11,7 @@ use sha2::Sha256;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddrV6, TcpListener, TcpStream};
 use std::thread;
+use zeroize::Zeroizing;
 
 fn main() {
     let name = get_input("Name").expect("Could not get input");
@@ -30,12 +31,11 @@ fn main() {
         stream.peer_addr().expect("Failed to get peer address")
     );
 
-    // ML-KEM key exchange
-    let (send_key, receive_key) = exchange_keys(&stream);
-
-    // Initialize encryption algorithms
-    let send_cipher = derive_cipher(&send_key);
-    let receive_cipher = derive_cipher(&receive_key);
+    // Initialize encryption (and zeroize shared keys)
+    let (send_cipher, receive_cipher) = {
+        let (send_key, receive_key) = exchange_keys(&stream);
+        (derive_cipher(&send_key), derive_cipher(&receive_key))
+    };
     let mut send_counter = 0u64;
     let mut receive_counter = 0u64;
 
@@ -114,7 +114,7 @@ fn listen() -> TcpStream {
 }
 
 /// Establishes one ML-KEM-768 shared key for each direction.
-fn exchange_keys(stream: &TcpStream) -> (SharedKey, SharedKey) {
+fn exchange_keys(stream: &TcpStream) -> (Zeroizing<SharedKey>, Zeroizing<SharedKey>) {
     let (dk, ek) = MlKem768::generate_keypair();
 
     send_tcp(stream, &ek.to_bytes()).expect("Failed to send encapsulation key");
@@ -123,6 +123,7 @@ fn exchange_keys(stream: &TcpStream) -> (SharedKey, SharedKey) {
         .expect("Failed to parse encapsulation key");
 
     let (ct, send_key) = peer_ek.encapsulate();
+    let send_key = Zeroizing::new(send_key);
 
     send_tcp(stream, &ct).expect("Failed to send ciphertext");
     let peer_ct_bytes = receive_tcp(stream).expect("Failed to receive ciphertext");
@@ -130,13 +131,14 @@ fn exchange_keys(stream: &TcpStream) -> (SharedKey, SharedKey) {
         .expect("Failed to parse ciphertext");
 
     let receive_key = dk.decapsulate(&peer_ct);
+    let receive_key = Zeroizing::new(receive_key);
 
     (send_key, receive_key)
 }
 
 fn derive_cipher(shared_key: &SharedKey) -> ChaCha20Poly1305 {
     let hkdf = Hkdf::<Sha256>::new(None, shared_key);
-    let mut symmetric_key = Key::default();
+    let mut symmetric_key = Zeroizing::new(Key::default());
     hkdf.expand(b"dm/session-key", &mut symmetric_key)
         .expect("Failed to derive symmetric key");
     ChaCha20Poly1305::new(&symmetric_key)
