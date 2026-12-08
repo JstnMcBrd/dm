@@ -68,11 +68,11 @@ fn e2e() {
     // Extract address from client 1
     let mut address = None;
     for _ in 0..20 {
-        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1)) {
-            if line.contains("Address:") {
-                address = Some(line.split("Address: ").nth(1).unwrap().to_string());
-                break;
-            }
+        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1))
+            && line.contains("Address:")
+        {
+            address = Some(line.split("Address: ").nth(1).unwrap().to_string());
+            break;
         }
     }
 
@@ -101,15 +101,15 @@ fn e2e() {
     let mut client1_connected = false;
     let mut client2_connected = false;
     for _ in 0..20 {
-        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1)) {
-            if line.contains("Connected to") {
-                client1_connected = true;
-            }
+        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1))
+            && line.contains("Connected to")
+        {
+            client1_connected = true;
         }
-        if let Ok(line) = rx2.recv_timeout(Duration::from_secs(1)) {
-            if line.contains("Connected to") {
-                client2_connected = true;
-            }
+        if let Ok(line) = rx2.recv_timeout(Duration::from_secs(1))
+            && line.contains("Connected to")
+        {
+            client2_connected = true;
         }
         if client1_connected && client2_connected {
             break;
@@ -126,11 +126,11 @@ fn e2e() {
     // Wait for message in client 1
     let mut received = false;
     for _ in 0..10 {
-        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1)) {
-            if line.contains(&format!("{client2_name}: {message}")) {
-                received = true;
-                break;
-            }
+        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1))
+            && line.contains(&format!("{client2_name}: {message}"))
+        {
+            received = true;
+            break;
         }
     }
 
@@ -144,11 +144,11 @@ fn e2e() {
     // Wait for message in client 2
     let mut received = false;
     for _ in 0..10 {
-        if let Ok(line) = rx2.recv_timeout(Duration::from_secs(1)) {
-            if line.contains(&format!("{client1_name}: {message}")) {
-                received = true;
-                break;
-            }
+        if let Ok(line) = rx2.recv_timeout(Duration::from_secs(1))
+            && line.contains(&format!("{client1_name}: {message}"))
+        {
+            received = true;
+            break;
         }
     }
 
@@ -157,4 +157,6 @@ fn e2e() {
     // Clean up
     let _ = client1.kill();
     let _ = client2.kill();
+    let _ = client1.wait();
+    let _ = client2.wait();
 }
