@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Attest build provenance of release binaries ([#55](https://github.com/JstnMcBrd/dm/pull/55))
+- Add limitations to README ([#59](https://github.com/JstnMcBrd/dm/pull/59))
 
 ### Removed
 
