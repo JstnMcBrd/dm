@@ -1,162 +1,110 @@
+use std::fmt::Display;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv6Addr, SocketAddrV6};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-#[test]
-fn e2e() {
-    let bin = env!("CARGO_BIN_EXE_dm");
+/// The maximum time to wait for output from a client.
+const TIMEOUT: Duration = Duration::from_secs(20);
 
-    // Start client 1
-    let client1_name = "Alice";
-    let mut client1 = Command::new(bin)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("Failed to start client 1");
+/// A running `dm` process, which stops on drop.
+struct Client {
+    process: Child,
+    stdin: ChildStdin,
+    lines: Receiver<String>,
+}
 
-    let mut client1_stdin = client1.stdin.take().unwrap();
-    let client1_stdout = client1.stdout.take().unwrap();
+impl Client {
+    /// Starts a new `dm` process.
+    fn spawn() -> Self {
+        let mut process = Command::new(env!("CARGO_BIN_EXE_dm"))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("Failed to start client");
+        let pid = process.id();
+        let stdin = process.stdin.take().unwrap();
+        let stdout = process.stdout.take().unwrap();
 
-    // Start client 2
-    let client2_name = "Bob";
-    let mut client2 = Command::new(bin)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .expect("Failed to start client 2");
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines() {
+                let line = line.unwrap();
+                println!("[{pid}] {line}");
+                let _ = sender.send(line);
+            }
+        });
 
-    let mut client2_stdin = client2.stdin.take().unwrap();
-    let client2_stdout = client2.stdout.take().unwrap();
-
-    // Channels for output
-    let (tx1, rx1) = mpsc::channel();
-    let (tx2, rx2) = mpsc::channel();
-
-    // Thread to read client 1 output
-    thread::spawn(move || {
-        let reader = BufReader::new(client1_stdout);
-        for line in reader.lines() {
-            let line = line.unwrap();
-            println!("Client 1: {line}");
-            let _ = tx1.send(line);
-        }
-    });
-
-    // Thread to read client 2 output
-    thread::spawn(move || {
-        let reader = BufReader::new(client2_stdout);
-        for line in reader.lines() {
-            let line = line.unwrap();
-            println!("Client 2: {line}");
-            let _ = tx2.send(line);
-        }
-    });
-
-    // Input name to client 1
-    writeln!(client1_stdin, "{client1_name}").unwrap();
-    client1_stdin.flush().unwrap();
-
-    // Input listen to client 1
-    writeln!(client1_stdin, "l").unwrap();
-    client1_stdin.flush().unwrap();
-
-    // Extract address from client 1
-    let mut address = None;
-    for _ in 0..20 {
-        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1))
-            && line.contains("Address:")
-        {
-            address = Some(line.split("Address: ").nth(1).unwrap().to_string());
-            break;
+        Self {
+            process,
+            stdin,
+            lines,
         }
     }
 
-    let mut address = match address {
-        Some(addr) => addr.parse::<SocketAddrV6>().unwrap(),
-        None => panic!("Failed to open TCP listener"),
-    };
+    /// Sends a line of input to the client.
+    fn send(&mut self, line: impl Display) {
+        writeln!(self.stdin, "{line}").unwrap();
+    }
+
+    /// Returns the next line of output that contains `text`.
+    fn wait_for(&self, text: &str) -> Result<String, RecvTimeoutError> {
+        let deadline = Instant::now() + TIMEOUT;
+        loop {
+            let time_left = deadline.saturating_duration_since(Instant::now());
+            let line = self.lines.recv_timeout(time_left)?;
+            if line.contains(text) {
+                return Ok(line);
+            }
+        }
+    }
+}
+
+/// Ensures clients are killed when the test ends, even if it panics.
+impl Drop for Client {
+    fn drop(&mut self) {
+        let _ = self.process.kill();
+        let _ = self.process.wait();
+    }
+}
+
+#[test]
+fn e2e() {
+    let name1 = "Alice";
+    let name2 = "Bob";
+
+    let mut client1 = Client::spawn();
+    let mut client2 = Client::spawn();
+
+    client1.send(name1);
+    client2.send(name2);
+
+    client1.send("l");
+    let line = client1
+        .wait_for("Address: ")
+        .expect("Failed to get address");
+    let (_, address) = line.split_once("Address: ").unwrap();
+    let mut address: SocketAddrV6 = address.parse().unwrap();
 
     if std::env::var("GITHUB_ACTIONS").is_ok() {
         address.set_ip(Ipv6Addr::LOCALHOST); // Use localhost on GitHub runners
     }
 
-    // Input name to client 2
-    writeln!(client2_stdin, "{client2_name}").unwrap();
-    client2_stdin.flush().unwrap();
+    client2.send("c");
+    client2.send(address);
+    client1.wait_for("Connected to").expect("Failed to connect");
+    client2.wait_for("Connected to").expect("Failed to connect");
 
-    // Input connect to client 2
-    writeln!(client2_stdin, "c").unwrap();
-    client2_stdin.flush().unwrap();
+    client2.send(format!("Hello from {name2}"));
+    client1
+        .wait_for(&format!("{name2}: Hello from {name2}"))
+        .expect("Message not received");
 
-    // Input address to client 2
-    writeln!(client2_stdin, "{address}").unwrap();
-    client2_stdin.flush().unwrap();
-
-    // Wait for connections
-    let mut client1_connected = false;
-    let mut client2_connected = false;
-    for _ in 0..20 {
-        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1))
-            && line.contains("Connected to")
-        {
-            client1_connected = true;
-        }
-        if let Ok(line) = rx2.recv_timeout(Duration::from_secs(1))
-            && line.contains("Connected to")
-        {
-            client2_connected = true;
-        }
-        if client1_connected && client2_connected {
-            break;
-        }
-    }
-
-    assert!(client1_connected && client2_connected, "Connections failed");
-
-    // Send message from client 2 to client 1
-    let message = format!("Hello from {client2_name}");
-    writeln!(client2_stdin, "{message}").unwrap();
-    client2_stdin.flush().unwrap();
-
-    // Wait for message in client 1
-    let mut received = false;
-    for _ in 0..10 {
-        if let Ok(line) = rx1.recv_timeout(Duration::from_secs(1))
-            && line.contains(&format!("{client2_name}: {message}"))
-        {
-            received = true;
-            break;
-        }
-    }
-
-    assert!(received, "Message not received by client 1");
-
-    // Send message from client 1 to client 2
-    let message = format!("Hi from {client1_name}");
-    writeln!(client1_stdin, "{message}").unwrap();
-    client1_stdin.flush().unwrap();
-
-    // Wait for message in client 2
-    let mut received = false;
-    for _ in 0..10 {
-        if let Ok(line) = rx2.recv_timeout(Duration::from_secs(1))
-            && line.contains(&format!("{client1_name}: {message}"))
-        {
-            received = true;
-            break;
-        }
-    }
-
-    assert!(received, "Message not received by client 2");
-
-    // Clean up
-    let _ = client1.kill();
-    let _ = client2.kill();
-    let _ = client1.wait();
-    let _ = client2.wait();
+    client1.send(format!("Hi from {name1}"));
+    client2
+        .wait_for(&format!("{name1}: Hi from {name1}"))
+        .expect("Message not received");
 }
